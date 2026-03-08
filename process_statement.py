@@ -264,10 +264,25 @@ def _phase2(df: pd.DataFrame) -> pd.DataFrame:
     df["paynow_mode"] = np.nan
     df["actual_date"] = pd.NaT
 
+    # Clean extra_info per payment mode (BEFORE ClaudeAI change to suit Railway - claimed that pandas on Linux runs differently from pandas on Windows/Mac, Railway uses Linux.)
+    # df.loc[paynow_mask, ["merchant", "remark", "paynow_mode"]] = clean_paynow_extra_info(df.loc[paynow_mask, "extra_info_raw"])
+    # df.loc[dr_debit_mask, ["actual_date", "merchant"]] = clean_dr_debit_extra_info(df.loc[dr_debit_mask, "extra_info_raw"], df.loc[dr_debit_mask, "month"])
+    # df.loc[nets_debit_mask, "merchant"] = clean_nets_debit_extra_info(df.loc[nets_debit_mask, "extra_info_raw"])
+    # df.loc[df["payment_mode"] == "BALANCE B/F", "merchant"] = "UOB"
+
     # Clean extra_info per payment mode
-    df.loc[paynow_mask, ["merchant", "remark", "paynow_mode"]] = clean_paynow_extra_info(df.loc[paynow_mask, "extra_info_raw"])
-    df.loc[dr_debit_mask, ["actual_date", "merchant"]] = clean_dr_debit_extra_info(df.loc[dr_debit_mask, "extra_info_raw"], df.loc[dr_debit_mask, "month"])
-    df.loc[nets_debit_mask, "merchant"] = clean_nets_debit_extra_info(df.loc[nets_debit_mask, "extra_info_raw"])
+    paynow_result = clean_paynow_extra_info(df.loc[paynow_mask, "extra_info_raw"])
+    df.loc[paynow_mask, "merchant"]    = paynow_result["merchant"].values
+    df.loc[paynow_mask, "remark"]      = paynow_result["remark"].values
+    df.loc[paynow_mask, "paynow_mode"] = paynow_result["paynow_mode"].values
+
+    dr_result = clean_dr_debit_extra_info(df.loc[dr_debit_mask, "extra_info_raw"], df.loc[dr_debit_mask, "month"])
+    df.loc[dr_debit_mask, "actual_date"] = dr_result["actual_date"].values
+    df.loc[dr_debit_mask, "merchant"]    = dr_result["merchant"].values
+
+    nets_result = clean_nets_debit_extra_info(df.loc[nets_debit_mask, "extra_info_raw"])
+    df.loc[nets_debit_mask, "merchant"] = nets_result["merchant"].values
+
     df.loc[df["payment_mode"] == "BALANCE B/F", "merchant"] = "UOB"
 
     # Resolve transaction_date

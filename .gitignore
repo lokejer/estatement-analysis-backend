@@ -1,0 +1,8 @@
+/data
+/notebooks
+/tables
+/file.csv
+/deprecated_notebooks
+todo.txt
+__pycache__
+/docs

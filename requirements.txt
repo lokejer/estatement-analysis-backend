@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+python-multipart
+pandas
+numpy
+camelot-py[cv]
+PyPDF2
+ghostscript
+seaborn
+matplotlib

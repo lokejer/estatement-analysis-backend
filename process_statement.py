@@ -258,6 +258,12 @@ def _phase2(df: pd.DataFrame) -> pd.DataFrame:
     dr_debit_mask   = df["payment_mode"] == "Misc DR-Debit Card"
     nets_debit_mask = df["payment_mode"] == "NETS Debit-Consumer"
 
+    # DEBUG - remove after fix
+    print("payment_mode unique values:", df["payment_mode"].unique().tolist())
+    print("paynow count:", paynow_mask.sum())
+    print("dr_debit count:", dr_debit_mask.sum())
+    print("nets count:", nets_debit_mask.sum())
+
     # Initialise new columns
     df["merchant"]    = np.nan
     df["remark"]      = np.nan
@@ -272,16 +278,16 @@ def _phase2(df: pd.DataFrame) -> pd.DataFrame:
 
     # Clean extra_info per payment mode
     paynow_result = clean_paynow_extra_info(df.loc[paynow_mask, "extra_info_raw"])
-    df.loc[paynow_mask, "merchant"]    = paynow_result["merchant"].values
-    df.loc[paynow_mask, "remark"]      = paynow_result["remark"].values
-    df.loc[paynow_mask, "paynow_mode"] = paynow_result["paynow_mode"].values
+    df.loc[paynow_mask, "merchant"]    = paynow_result["merchant"].values.astype(object)
+    df.loc[paynow_mask, "remark"]      = paynow_result["remark"].values.astype(object)
+    df.loc[paynow_mask, "paynow_mode"] = paynow_result["paynow_mode"].values.astype(object)
 
     dr_result = clean_dr_debit_extra_info(df.loc[dr_debit_mask, "extra_info_raw"], df.loc[dr_debit_mask, "month"])
     df.loc[dr_debit_mask, "actual_date"] = dr_result["actual_date"].values
-    df.loc[dr_debit_mask, "merchant"]    = dr_result["merchant"].values
+    df.loc[dr_debit_mask, "merchant"]    = dr_result["merchant"].values.astype(object)
 
     nets_result = clean_nets_debit_extra_info(df.loc[nets_debit_mask, "extra_info_raw"])
-    df.loc[nets_debit_mask, "merchant"] = nets_result["merchant"].values
+    df.loc[nets_debit_mask, "merchant"] = nets_result["merchant"].values.astype(object)
 
     df.loc[df["payment_mode"] == "BALANCE B/F", "merchant"] = "UOB"
 

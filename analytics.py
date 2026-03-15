@@ -307,3 +307,34 @@ def plot_candlestick(df: pd.DataFrame, months=None) -> plt.Figure:
     fig.suptitle("Daily Balance Candlestick", fontsize=14, y=1.01)
     fig.tight_layout()
     return fig
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 4. SPENDING BY CATEGORY
+# ══════════════════════════════════════════════════════════════════════════════
+def get_categories_spending(df: pd.DataFrame, month: str) -> dict:
+    """
+    Returns spending amount and transaction count per category for a given month.
+
+    Excludes BALANCE B/F rows. Amounts are summed as-is (negative = outgoing).
+
+    Parameters
+    ----------
+    df    : full processed DataFrame from process_statement()
+    month : period string, e.g. "2026-01"
+
+    Returns
+    -------
+    dict — { "food": {"amount": -842.50, "count": 165}, ... }
+    """
+    month_df = df[
+        (df["statement_month"] == pd.Period(month, "M")) &
+        (df["payment_mode"] != "BALANCE B/F")
+    ]
+
+    result = (
+        month_df.groupby("category")["amount_$"]
+        .agg(amount="sum", count="count")
+    )
+
+    return result.to_dict(orient="index")

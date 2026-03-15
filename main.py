@@ -23,7 +23,7 @@ import pandas as pd
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from analytics import get_candlestick, get_monthly_summary, get_weekly_heatmap
+from analytics import get_candlestick, get_monthly_summary, get_weekly_heatmap, get_categories_spending
 from process_statement import process_statement
 
 app = FastAPI(title="eStatement Analysis API")
@@ -190,5 +190,35 @@ def candlestick(session_id: str, months: Optional[str] = None):
         daily = get_candlestick(df, month)
         daily.index = daily.index.strftime("%Y-%m-%d")  # date → string
         result[str(month)] = daily.to_dict(orient="index")
+
+    return result
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CATEGORIES — spending breakdown by category for a given month
+# ══════════════════════════════════════════════════════════════════════════════
+
+@app.get("/categories")
+def categories(session_id: str, month: str):
+    """
+    Returns spending amount and transaction count per category for a given month.
+
+    Query params:
+        session_id : your session id
+        month      : period string e.g. "2026-01"
+
+    Response shape:
+    {
+        "food":         { "amount": -842.50, "count": 165 },
+        "drinks":       { "amount": -490.20, "count": 96  },
+        "transfer_in":  { "amount":  199.09, "count": 12  },
+        ...
+    }
+    """
+    df = _get_df(session_id)
+
+    try:
+        result = get_categories_spending(df, month)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
     return result

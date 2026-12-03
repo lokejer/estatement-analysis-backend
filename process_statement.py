@@ -7,11 +7,7 @@ Usage
 -----
     from process_statement import process_statement
 
-    # single month
-    df = process_statement("jan", 2026)
-
-    # multiple months
-    df = process_statement([("apr", 2025), ("may", 2025), ("jan", 2026)])
+    df = process_statement("data/jan2026.pdf")
 """
 
 import warnings
@@ -19,11 +15,42 @@ warnings.filterwarnings('ignore')
 
 import glob
 import os
+import re
+from datetime import datetime
+
 import camelot
 import numpy as np
 import pandas as pd
 from PyPDF2 import PdfReader
 from categories import categorise_series # categories.py
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PDF PERIOD EXTRACTION — derives the statement month/year from the PDF itself
+# ══════════════════════════════════════════════════════════════════════════════
+
+_PERIOD_RE = re.compile(
+    r"Period:\s*(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})\s+to\s+(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})"
+)
+
+
+def extract_statement_period(file_path: str) -> tuple[str, int]:
+    """
+    Reads the "Period: DD Mon YYYY to DD Mon YYYY" line off the first page of a
+    UOB eStatement PDF and returns the (month, year) the statement ENDS in,
+    e.g. ("jan", 2026). Raises ValueError if the line can't be found/parsed —
+    there is no filename or today's-date fallback.
+    """
+    try:
+        text = PdfReader(file_path).pages[0].extract_text()
+        match = _PERIOD_RE.search(text or "")
+        if not match:
+            raise ValueError("period line not found")
+        end_date = datetime.strptime(match.group(2), "%d %b %Y")
+        return end_date.strftime("%b").lower(), end_date.year
+    except Exception:
+        # normalize every failure mode (corrupt PDF, no pages, missing/invalid
+        # period line) to the one message main.py matches for a friendly 422
+        raise ValueError("Could not extract statement period from PDF")
 
 # ══════════════════════════════════════════════════════════════════════════════
 # PHASE 1 — PDF → raw collapsed DataFrame
@@ -51,6 +78,10 @@ def pdf_to_csv(month, year, file_path=None):
 
         folder = f"tables/{month}_{year}"
         os.makedirs(folder, exist_ok=True)
+        # clear any stale CSVs from a prior upload of this same month — a
+        # replacement statement with fewer tables must not retain old rows
+        for stale in glob.glob(f"{folder}/*.csv"):
+            os.remove(stale)
 
         for i, table in enumerate(valid_tables):
             table.df.to_csv(f"{folder}/{month}_{year}-table-{i+1}.csv", index=False)
@@ -233,8 +264,14 @@ def _phase2(df: pd.DataFrame) -> pd.DataFrame:
         "extra_info": "extra_info_raw"
     })
 
+    # Resolve each transaction's year against the statement's ending month —
+    # a date like "28 Dec" on a statement ending in January belongs to the
+    # PRIOR year, not the statement year (mirrors clean_dr_debit_extra_info's rollback).
+    stmt_month = pd.to_datetime(df["month"], format="%b%Y")
+    txn_month = pd.to_datetime(df["date_raw"], format="%d %b", errors="coerce").dt.month
+    txn_year = stmt_month.dt.year.where(txn_month <= stmt_month.dt.month, stmt_month.dt.year - 1)
     df["date"] = pd.to_datetime(
-        df["date_raw"] + " " + df["month"].str[-4:],
+        df["date_raw"] + " " + txn_year.astype(str),
         format="%d %b %Y"
     )
 
@@ -275,6 +312,10 @@ def _phase2(df: pd.DataFrame) -> pd.DataFrame:
     df = df.set_index("transaction_date")
     df = df.sort_index()
     df["statement_month"] = pd.to_datetime(df["month"], format="%b%Y").dt.to_period("M") # for calculating nett spend (Balance start - Balance end), resolves the month-rollback issue for DR-Debit transactions who are processed 3-4d later
+
+    if df["statement_month"].nunique() != 1:
+        raise ValueError("Transactions did not resolve to a single statement month")
+
     df = df.drop(columns=["date_raw", "date", "actual_date", "month", "extra_info_raw"])
 
     # Derived features
@@ -298,43 +339,25 @@ def _phase2(df: pd.DataFrame) -> pd.DataFrame:
 # Public entry point
 # ══════════════════════════════════════════════════════════════════════════════
 
-def process_statement(month_or_months, year = None, file_path=None) -> pd.DataFrame:
+def process_statement(file_path: str) -> pd.DataFrame:
     """
-    Full pipeline: PDF eStatement(s) → cleaned, feature-engineered DataFrame.
+    Full pipeline: PDF eStatement → cleaned, feature-engineered DataFrame.
+
+    The statement month/year is derived from the PDF itself (see
+    extract_statement_period) — uploads are always exactly one PDF.
 
     Parameters
     ----------
-    month_or_months : str or list of (str, int) tuples
-        Single month:  process_statement("jan", 2026)
-        Multiple:      process_statement([("apr", 2025), ("jan", 2026)])
-    year : int, required when passing a single month string
-    file_path : str, optional — direct path to PDF file (used by API upload endpoint)
-                When provided, skips the conventional data/{month}{year}.pdf path.
-                Only valid when processing a single month.
-    
+    file_path : str — path to the PDF file
+
     Returns
     -------
     pd.DataFrame indexed by transaction_date
     """
-    if isinstance(month_or_months, list):
-        months = [(m.lower(), y) for m, y in month_or_months]
-    else:
-        months = [(month_or_months.lower(), year)]
+    month, year = extract_statement_period(file_path)
 
-    all_raw = []
-    for month, yr in months:
-        try:
-            raw_df = _phase1(month, yr, file_path=file_path if len(months) == 1 else None)
-            all_raw.append(raw_df)
-        except FileNotFoundError as e:
-            print(e)
-            continue
+    raw_df = _phase1(month, year, file_path=file_path)
+    final_df = _phase2(raw_df)
 
-    if not all_raw:
-        raise ValueError("No valid statements were processed.")
-
-    combined_raw = pd.concat(all_raw, ignore_index=True)
-    final_df = _phase2(combined_raw)
-
-    print(f"Successfully created DataFrame for {month_or_months} {year if year != None else None} eStatement(s).")
+    print(f"Successfully created DataFrame for {month} {year} eStatement.")
     return final_df

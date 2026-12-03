@@ -26,6 +26,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from analytics import get_candlestick, get_monthly_summary, get_weekly_heatmap, get_categories_spending
 from process_statement import process_statement
 
+PERIOD_EXTRACTION_ERROR = (
+    "Couldn't read the statement period from this PDF. "
+    "Please check it's a valid UOB eStatement."
+)
+AMBIGUOUS_MONTH_ERROR = (
+    "This statement's transactions don't resolve to a single month — "
+    "it may be corrupted or span multiple periods."
+)
+
 app = FastAPI(title="eStatement Analysis API")
 
 # ── CORS ──────────────────────────────────────────────────────────────────────
@@ -53,13 +62,16 @@ _store: dict[str, pd.DataFrame] = {}
 @app.post("/upload")
 async def upload(
     file: UploadFile = File(...),   # client's uploaded eStatement PDF
-    month: str = Form(...),         # e.g. "Jan"
-    year: int = Form(...),          # e.g. 2026
     session_id: str = Form(...),    # client-generated ID to retrieve results later
 ):
     """
     Accepts a UOB eStatement PDF, saves it to a temp file, runs the full
-    process_statement() pipeline, and caches the resulting DataFrame.
+    process_statement() pipeline (which derives the statement month/year from
+    the PDF itself), and accumulates the result into the session store.
+
+    Uploading a statement for a month already present in the session replaces
+    that month's rows (including its BALANCE B/F row) rather than duplicating
+    them. A failed parse leaves any previously stored data untouched.
 
     The client must send the same session_id in subsequent GET requests
     to retrieve the processed data.
@@ -71,14 +83,34 @@ async def upload(
         tmp_path = tmp.name
 
     try:
-        df = process_statement(month, year, file_path=tmp_path)
-        _store[session_id] = df
+        new_df = process_statement(file_path=tmp_path)
+    except ValueError as e:
+        msg = str(e)
+        if "statement period" in msg:
+            raise HTTPException(status_code=422, detail=PERIOD_EXTRACTION_ERROR)
+        if "single statement month" in msg:
+            raise HTTPException(status_code=422, detail=AMBIGUOUS_MONTH_ERROR)
+        raise HTTPException(status_code=500, detail=msg)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         os.remove(tmp_path)  # clean up temp file regardless of success/failure
 
-    return {"status": "ok", "session_id": session_id, "rows": len(df)}
+    derived_month = str(new_df["statement_month"].iloc[0])
+
+    existing = _store.get(session_id)
+    if existing is not None:
+        existing = existing[existing["statement_month"].astype(str) != derived_month]
+        _store[session_id] = pd.concat([existing, new_df])
+    else:
+        _store[session_id] = new_df
+
+    return {
+        "status": "ok",
+        "session_id": session_id,
+        "rows": len(new_df),
+        "month": derived_month,
+    }
 
 
 # ══════════════════════════════════════════════════════════════════════════════

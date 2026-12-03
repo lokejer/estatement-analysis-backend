@@ -312,11 +312,25 @@ def plot_candlestick(df: pd.DataFrame, months=None) -> plt.Figure:
 # ══════════════════════════════════════════════════════════════════════════════
 # 4. SPENDING BY CATEGORY
 # ══════════════════════════════════════════════════════════════════════════════
+#: maps the 9 raw categories down to the 4 spending buckets the UI shows.
+#: categories absent from this map (transfer_in/out, balance, uncategorised,
+#: retail, fintech, cash, miscellaneous) are dropped from the response.
+BUCKET_MAP = {
+    "entertainment": "leisure",
+    "drinks": "drinks",
+    "food": "food",
+    "groceries": "necessities",
+    "transport": "necessities",
+}
+
+
 def get_categories_spending(df: pd.DataFrame, month: str) -> dict:
     """
-    Returns spending amount and transaction count per category for a given month.
+    Returns spending amount and transaction count per bucket for a given month.
 
     Excludes BALANCE B/F rows. Amounts are summed as-is (negative = outgoing).
+    Raw categories are collapsed via BUCKET_MAP into 4 buckets
+    (leisure/drinks/food/necessities); anything not in BUCKET_MAP is dropped.
 
     Parameters
     ----------
@@ -337,4 +351,12 @@ def get_categories_spending(df: pd.DataFrame, month: str) -> dict:
         .agg(amount="sum", count="count")
     )
 
-    return result.to_dict(orient="index")
+    # these 4 buckets intentionally don't reconcile to total outgoing spend
+    # (by design, per approved scope) — several raw categories are dropped.
+    result["bucket"] = result.index.map(BUCKET_MAP)
+    bucketed = result.dropna(subset=["bucket"]).groupby("bucket").sum()
+
+    # contract requires all 4 buckets present every call, zeroed if unused that month
+    bucketed = bucketed.reindex(sorted(set(BUCKET_MAP.values())), fill_value=0)
+
+    return bucketed.to_dict(orient="index")

@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **estatement-analysis** is a FastAPI application that analyzes UOB eStatement PDFs to provide personalized financial insights. Users upload bank statements and receive analytics including monthly cashflow, spending patterns, category breakdowns, and balance trajectories.
 
+The session store accumulates multiple months: each `/upload` derives its statement month directly from the PDF (no user-supplied month/year) and replaces only that month's rows in the store, leaving other previously uploaded months intact.
+
 Key constraint: The app currently drops `Interest Credit` and `Misc CR-Debit (Cashback)` rows during processing — this must be removed before production deployment.
 
 ## Architecture
@@ -17,9 +19,19 @@ The system is organized into three layers:
 - In-memory session store (`dict[str, pd.DataFrame]`) keyed by `session_id` for multi-user support
 - Handles file uploads (saves to temp, processes, cleans up)
 - Converts pandas Period indices to strings for JSON serialization
+- `/upload` takes only `file` + `session_id` (no month/year form fields) — the month
+  is derived from the PDF via `extract_statement_period()`. The session store is only
+  updated after `process_statement()` succeeds, so a failed parse leaves prior data
+  untouched. `ValueError`s from period extraction / ambiguous-month validation map to
+  HTTP 422 with a human-friendly `detail`; anything else is a 500.
 
 ### 2. **Data Pipeline** (`process_statement.py`)
-Two-phase processing of PDF statements:
+Two-phase processing of PDF statements. `process_statement(file_path)` takes only a
+file path — it calls `extract_statement_period(file_path)` first to derive
+`(month, year)` from the PDF's own `Period: DD Mon YYYY to DD Mon YYYY` line (via
+PyPDF2, already a dependency — no new library added), using the period's END date.
+Raises `ValueError("Could not extract statement period from PDF")` if that line
+isn't found — there is no filename or today's-date fallback.
 
 **Phase 1: PDF → Raw DataFrame**
 - Uses Camelot to extract transaction tables from PDFs (OCR via Ghostscript, 'stream' flavor)
@@ -28,7 +40,13 @@ Two-phase processing of PDF statements:
 - Outputs: date, payment_mode, amount, balance, extra_info
 
 **Phase 2: Feature Engineering & Cleaning**
-- Parses transaction dates (handles off-by-a-few-days entries for debit card transactions)
+- Parses transaction dates (handles off-by-a-few-days entries for debit card transactions).
+  The generic date resolution rolls a transaction back to the PRIOR year when its month
+  number exceeds the statement's ending month number (e.g. a `28 Dec` row on a statement
+  ending in January resolves to December of the prior year) — mirrors the rollback
+  pattern already used by the DR-Debit-specific cleanup.
+- After `statement_month` is assigned, asserts exactly one unique value across all rows;
+  raises `ValueError("Transactions did not resolve to a single statement month")` otherwise.
 - Extracts merchant names from payment-mode-specific extra_info formats:
   - **PAYNOW-FAST**: PIB (peer-to-peer out), MBK (merchant), PAYNOW OTHR (peer-in), or unparseable names
   - **Misc DR-Debit**: Extracts from `DD MON | MERCHANT SG` format; resolves year using month logic
@@ -65,13 +83,8 @@ Server starts at `http://localhost:8000`. Swagger UI at `/docs`.
 ```python
 from process_statement import process_statement
 
-df = process_statement("jan", 2026)  # or process_statement("jan", 2026, file_path="/path/to/statement.pdf")
+df = process_statement("data/jan2026.pdf")  # month/year derived from the PDF itself
 print(df.head())
-```
-
-### Process multiple statements
-```python
-df = process_statement([("apr", 2025), ("may", 2025), ("jan", 2026)])
 ```
 
 ### Test categorization
